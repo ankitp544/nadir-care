@@ -1,0 +1,13 @@
+:root {
+  color: #173635;
+  background: #f1f6f5;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  line-height: 1.55;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; }
+button, input { font: inherit; }
+button:focus-visible, .file-button:focus-within { outline: 3px solid #168b80; outline-offset: 3px; }

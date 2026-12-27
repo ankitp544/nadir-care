@@ -16,14 +16,36 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Server runs at: `http://localhost:8000`
+Server runs at: `http://localhost:8080`
 
-### Environment Variables
+### OpenRouter with local OCR
 
-- `ANTHROPIC_API_KEY` (optional) - Your Anthropic API key for Claude analysis
-  - If not set, the API will use mock data
+Install Tesseract on the development machine. On macOS, run `brew install
+tesseract`. Install the Python dependencies and start the backend.
 
-## 🌐 Cloud Deployment
+```bash
+pip install -r requirements.txt
+python main.py
+```
+
+Set these values in `backend/.env`.
+
+```dotenv
+OPENROUTER_API_KEY=your_key
+OPENROUTER_MODEL=openrouter/free
+```
+
+The backend extracts text locally using Tesseract for images and scanned PDFs.
+It reads embedded PDF text directly when available. Only extracted text is sent
+to OpenRouter for CBC classification. ANC is checked against the local text
+and converted to cells per microliter. Unclear or conflicting values are
+rejected.
+
+Text input can reduce model input costs compared with image input. OCR can
+misread small text and units. Extracted text may still contain patient
+identifiers, so review the data handling requirements before using real reports.
+
+### 🌐 Cloud Deployment
 
 See **[DEPLOYMENT.md](DEPLOYMENT.md)** for complete deployment guide to Render (free tier).
 
@@ -82,7 +104,7 @@ curl -X POST http://localhost:8000/upload \
 - **FastAPI** - Modern Python web framework
 - **Uvicorn** - ASGI server
 - **Pillow** - Image processing
-- **Anthropic Claude 3.5 Sonnet** - Medical report analysis (optional)
+- **OpenRouter** - Medical report analysis
 
 ## 📂 Project Structure
 
@@ -130,13 +152,13 @@ ipconfig getifaddr en0
 
 ## 🔒 Security
 
-- Set `ANTHROPIC_API_KEY` in environment variables (never commit to git)
+- Set `OPENROUTER_API_KEY` in environment variables (never commit to git)
 - Update CORS settings in `main.py` for production
 - Use HTTPS in production (Render provides free SSL)
 
 ## 📝 Notes
 
-- Without Anthropic API key, mock data is returned
+- Report analysis requires OPENROUTER_API_KEY.
 - First request after cold start may be slow (free tier limitation)
 
 ## 🆘 Troubleshooting
@@ -150,7 +172,7 @@ lsof -ti:8000 | xargs kill -9
 
 - [FastAPI Documentation](https://fastapi.tiangolo.com)
 - [Render Documentation](https://render.com/docs)
-- [Anthropic API Documentation](https://docs.anthropic.com)
+- [OpenRouter Documentation](https://openrouter.ai/docs)
 
 ---
 

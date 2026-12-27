@@ -55,10 +55,10 @@ Click **"Advanced"** → **"Add Environment Variable"**:
 
 | Key | Value | Notes |
 |-----|-------|-------|
-| `ANTHROPIC_API_KEY` | `your-actual-api-key` | Your Anthropic API key (optional) |
+| `OPENROUTER_API_KEY` | `your-actual-api-key` | Your OpenRouter API key |
 | `PYTHON_VERSION` | `3.12.0` | Python version |
 
-**Note**: If you don't have an Anthropic API key, the backend will work with mock data.
+**Note**: Report analysis requires an OpenRouter API key.
 
 ### 5. Deploy!
 

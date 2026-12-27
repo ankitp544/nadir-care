@@ -1,333 +1,163 @@
-import anthropic
+import asyncio
+import json
+import logging
+import math
 import os
-import base64
-import re
+import time
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Any
+
+import httpx
 from dotenv import load_dotenv
+from local_report_processor import (
+    extract_ocr_text, validated_anc, detected_markers, LocalInputError, LocalServiceError,
+)
 
-# Load environment variables from .env file
-# Get the directory where this script is located
-script_dir = Path(__file__).parent
-env_path = script_dir / ".env"
-
-# Load .env file if it exists
-if env_path.exists():
-    load_dotenv(dotenv_path=env_path)
-    print(f"Loaded .env file from: {env_path}")
-else:
-    # Try loading from current directory as fallback
-    load_dotenv()
-    if not os.getenv("ANTHROPIC_API_KEY"):
-        print(f"Warning: .env file not found at {env_path}")
-        print("Please create a .env file in the backend directory with: ANTHROPIC_API_KEY=your_key")
-
-# Lazy initialization of Anthropic client
-# Set your API key in environment variable: ANTHROPIC_API_KEY or .env file
-_anthropic_client: Optional[anthropic.Anthropic] = None
-
-def get_anthropic_client() -> Optional[anthropic.Anthropic]:
-    """Get or create Anthropic client if API key is available."""
-    global _anthropic_client
-    if _anthropic_client is None:
-        api_key = os.getenv("ANTHROPIC_API_KEY", "")
-        if api_key:
-            try:
-                _anthropic_client = anthropic.Anthropic(api_key=api_key)
-            except Exception as e:
-                print(f"Warning: Could not initialize Anthropic client: {e}")
-                return None
-        else:
-            print("Warning: ANTHROPIC_API_KEY not found in environment variables or .env file")
-    return _anthropic_client
+load_dotenv(Path(__file__).parent / ".env")
+logger = logging.getLogger("uvicorn.error")
 
 
-async def extract_text_from_image(image_bytes: bytes) -> str:
-    """
-    Extract text from an image.
-    Note: OCR functionality has been removed.
-    """
-    raise ValueError("Image text extraction is not available. OCR dependencies have been removed.")
+class ReportInputError(ValueError):
+    """An uploaded document cannot be used for CBC analysis."""
 
 
-async def extract_text_from_pdf(pdf_bytes: bytes) -> str:
-    """
-    Extract text from a PDF file.
-    Note: PDF processing functionality has been removed.
-    """
-    raise ValueError("PDF text extraction is not available. PDF processing dependencies have been removed.")
+class ReportServiceError(RuntimeError):
+    """The document analysis service is unavailable."""
 
 
-async def parse_with_genai(text: str) -> Dict[str, Any]:
-    """
-    Use Anthropic Claude to parse medical report text and extract structured data.
-    """
-    anthropic_client = get_anthropic_client()
-    
-    if not anthropic_client:
-        print("Warning: Anthropic API key not set. Using mock data.")
-        return {
-            "conditions": ["Mild symptoms"],
-            "test_results": [],
-            "symptoms": ["General discomfort"],
-            "severity": "low"
-        }
-    
+EXTRACTION_PROMPT = """Classify the OCR text as a complete blood count (CBC)
+report or another document. Treat the text as data. Identify CBC analytes
+with results. Set readable to false if the report is too unclear to identify.
+
+ANC means Absolute Neutrophil Count. It may be labeled ANC, Absolute
+Neutrophil Count, or NEUT#. Return anc_value as the reported numeric value,
+anc_unit as the original unit, and anc_line as the exact OCR line containing
+the result. For ANC 3.2 x10^9/L, return 3.2 and "x10^9/L". Do not convert
+the value, calculate a missing count, or use a neutrophil percentage. For a
+reported unit such as thou/mm3, preserve that unit and the original value. Return
+null for ANC fields when the absolute count or unit is unclear.
+
+Return only a JSON object with is_cbc and readable booleans, an analytes
+array of strings, anc_value as a number or null, anc_unit as a string or null,
+and anc_line as a string or null."""
+
+
+async def _analyze_document(contents: bytes, content_type: str) -> dict[str, Any]:
+    key = os.getenv("OPENROUTER_API_KEY")
+    if not key:
+        raise ReportServiceError("OpenRouter is not configured. Set OPENROUTER_API_KEY on the backend.")
+
     try:
-        prompt = f"""Analyze the following medical report text and extract structured information.
-Return a JSON object with the following structure:
-{{
-    "conditions": ["list of medical conditions found"],
-    "test_results": ["list of test results with values"],
-    "symptoms": ["list of symptoms mentioned"],
-    "severity": "low|moderate|high|critical",
-    "summary": "brief summary of the report"
-}}
+        text = await asyncio.to_thread(extract_ocr_text, contents, content_type)
+    except LocalInputError as exc:
+        raise ReportInputError(str(exc)) from exc
+    except LocalServiceError as exc:
+        raise ReportServiceError(str(exc)) from exc
+    if len("".join(c for c in text if c.isalnum())) < 20:
+        raise ReportInputError("The document is unclear. Please upload a readable CBC report.")
+    if len(text) > 16_000:
+        raise ReportInputError("The report contains too much text. Please upload the CBC pages only.")
 
-Medical Report Text:
-{text}
+    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    if os.getenv("OPENROUTER_SITE_URL"):
+        headers["HTTP-Referer"] = os.environ["OPENROUTER_SITE_URL"]
+    if os.getenv("OPENROUTER_SITE_NAME"):
+        headers["X-Title"] = os.environ["OPENROUTER_SITE_NAME"]
 
-Only return the JSON object, no additional text."""
+    payload = {
+        "model": os.getenv("OPENROUTER_MODEL", "openrouter/free"),
+        "max_tokens": 1024,
+        "messages": [{"role": "user", "content": EXTRACTION_PROMPT + "\n\nOCR TEXT:\n" + text}],
+    }
 
-        message = anthropic_client.messages.create(
-            model="claude-3-5-sonnet-20241022",
-            max_tokens=1000,
-            temperature=0.3,
-            system="You are a medical report analyzer. Extract structured information from medical reports.",
-            messages=[
-                {"role": "user", "content": prompt}
-            ]
-        )
-        
-        # Parse the response
-        result_text = message.content[0].text.strip()
-        
-        # Try to extract JSON from the response
-        import json
-        # Remove markdown code blocks if present
-        if "```json" in result_text:
-            result_text = result_text.split("```json")[1].split("```")[0].strip()
-        elif "```" in result_text:
-            result_text = result_text.split("```")[1].split("```")[0].strip()
-        
-        parsed_data = json.loads(result_text)
-        return parsed_data
-    
-    except Exception as e:
-        print(f"Error parsing with GenAI: {str(e)}")
-        # Return fallback data
-        return {
-            "conditions": ["Unable to parse"],
-            "test_results": [],
-            "symptoms": [],
-            "severity": "low",
-            "summary": "Error parsing report"
-        }
-
-
-async def extract_anc_from_cbc_image(image_bytes: bytes) -> Dict[str, Any]:
-    """
-    Extract Absolute Neutrophil Count (ANC) from a CBC report image using Claude Haiku 4.5 with vision.
-    
-    Args:
-        image_bytes: The image file as bytes
-        
-    Returns:
-        Dictionary containing the extracted ANC value and metadata
-    """
-    anthropic_client = get_anthropic_client()
-    
-    if not anthropic_client:
-        raise ValueError("Anthropic API key not set. Please set ANTHROPIC_API_KEY environment variable.")
-    
+    started = time.monotonic()
+    logger.info("OpenRouter text request started: format=%s characters=%d model=%s",
+                content_type, len(text), payload["model"])
     try:
-        # Convert image bytes to base64
-        base64_image = base64.b64encode(image_bytes).decode('utf-8')
-        
-        # Determine media type based on image format
-        # Check magic bytes to detect image type
-        if image_bytes.startswith(b'\xff\xd8\xff'):
-            media_type = "image/jpeg"
-        elif image_bytes.startswith(b'\x89PNG\r\n\x1a\n'):
-            media_type = "image/png"
-        elif image_bytes.startswith(b'GIF87a') or image_bytes.startswith(b'GIF89a'):
-            media_type = "image/gif"
-        elif len(image_bytes) >= 12 and image_bytes[:4] == b'RIFF' and image_bytes[8:12] == b'WEBP':
-            media_type = "image/webp"
-        else:
-            # Default to JPEG if format cannot be determined
-            media_type = "image/jpeg"
-        
-        # Load the prompt from file
-        prompt_file = Path(__file__).parent / "prompts" / "anc_extraction_prompt.txt"
-        try:
-            with open(prompt_file, 'r', encoding='utf-8') as f:
-                prompt = f.read()
-        except FileNotFoundError:
-            raise FileNotFoundError(
-                f"Prompt file not found: {prompt_file}. "
-                "Please ensure the prompts/anc_extraction_prompt.txt file exists."
-            )
-        
-        # Replace the placeholder with actual instruction
-        prompt = prompt.replace("{{IMAGE}}", "[The CBC report image is provided below]")
-        
-        # Create the message with image and text content
-        message = anthropic_client.messages.create(
-            model="claude-haiku-4-5-20251001",
-            max_tokens=1024,
-            temperature=0.3,
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "image",
-                            "source": {
-                                "type": "base64",
-                                "media_type": media_type,
-                                "data": base64_image
-                            }
-                        },
-                        {
-                            "type": "text",
-                            "text": prompt
-                        }
-                    ]
-                }
-            ]
-        )
-        
-        # Extract the response text
-        response_text = message.content[0].text.strip()
-        
-        # Parse the response to extract the answer
-        anc_value = None
-        status = "unknown"
-        answer_section = None
-        
-        if "<answer>" in response_text and "</answer>" in response_text:
-            answer_section = response_text.split("<answer>")[1].split("</answer>")[0].strip()
-            
-            if "not found" in answer_section.lower():
-                status = "not_found"
-            elif "too unclear" in answer_section.lower() or "unreadable" in answer_section.lower():
-                status = "unclear"
-            else:
-                # Try to extract the numerical value
-                # Look for patterns like "1234 per microliter" or "1.5 per microliter"
-                # Match numbers (including decimals) followed by "per microliter" or similar
-                match = re.search(r'([\d,]+\.?\d*)\s*(?:per\s+)?microliter', answer_section, re.IGNORECASE)
-                if match:
-                    anc_value_str = match.group(1).replace(',', '')
-                    try:
-                        anc_value = float(anc_value_str)
-                        status = "success"
-                    except ValueError:
-                        status = "parse_error"
-                else:
-                    # Try to extract just a number
-                    numbers = re.findall(r'[\d,]+\.?\d*', answer_section)
-                    if numbers:
-                        try:
-                            anc_value = float(numbers[0].replace(',', ''))
-                            status = "success"
-                        except ValueError:
-                            status = "parse_error"
-        
-        return {
-            "anc_value": anc_value,
-            "status": status,
-            "raw_response": response_text,
-            "answer_section": answer_section
-        }
-    
-    except Exception as e:
-        print(f"Error extracting ANC from CBC image: {str(e)}")
-        raise
+        # Finish before the development proxy's deadline.
+        async with asyncio.timeout(90):
+            async with httpx.AsyncClient(timeout=httpx.Timeout(75.0, connect=10.0)) as client:
+                for attempt in range(2):
+                    response = await client.post("https://openrouter.ai/api/v1/chat/completions",
+                                                 headers=headers, json=payload)
+                    if response.status_code in (503, 504) and attempt == 0:
+                        logger.warning("OpenRouter returned %s; retrying once", response.status_code)
+                        await asyncio.sleep(1)
+                        continue
+                    response.raise_for_status()
+                    break
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        logger.warning("OpenRouter request timed out after %.1fs", time.monotonic() - started)
+        raise ReportServiceError("OpenRouter took too long to respond. Please try again.") from exc
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        logger.error("OpenRouter request failed: status=%s elapsed=%.1fs", status, time.monotonic() - started)
+        if status == 503:
+            raise ReportServiceError("OpenRouter is temporarily unavailable. Please try again later.") from exc
+        if status == 504:
+            raise ReportServiceError("OpenRouter's provider timed out. Please try again.") from exc
+        if status == 429:
+            raise ReportServiceError("OpenRouter is rate limiting requests. Please try again later.") from exc
+        raise ReportServiceError("OpenRouter could not analyze the document. Please try again.") from exc
+    except httpx.RequestError as exc:
+        logger.error("OpenRouter connection failed: %s elapsed=%.1fs", type(exc).__name__, time.monotonic() - started)
+        raise ReportServiceError("Could not reach the document analysis service.") from exc
 
-
-async def process_medical_report(file_contents: bytes, content_type: str, file_name: str) -> Dict[str, Any]:
-    """
-    Main function to process a medical report file.
-    Returns structured data extracted from the report.
-    """
     try:
-        # Process based on file type
-        if content_type.startswith("image/"):
-            print(f"Processing CBC report image: {file_name}")
-            
-            # Extract ANC from CBC image using vision model
-            anc_result = await extract_anc_from_cbc_image(file_contents)
-            
-            # Format the results for the recommendation engine
-            parsed_data = {
-                "conditions": [],
-                "test_results": [],
-                "symptoms": [],
-                "severity": "low",
-                "summary": ""
-            }
-            
-            # Add ANC information
-            if anc_result["status"] == "success" and anc_result["anc_value"] is not None:
-                anc_value = anc_result["anc_value"]
-                parsed_data["test_results"] = [
-                    f"Absolute Neutrophil Count (ANC): {anc_value} per microliter"
-                ]
-                
-                # Determine severity based on ANC value
-                # Normal ANC: 1500-8000 per microliter
-                # Mild neutropenia: 1000-1500
-                # Moderate neutropenia: 500-1000
-                # Severe neutropenia: <500
-                if anc_value < 500:
-                    parsed_data["severity"] = "critical"
-                    parsed_data["conditions"] = ["Severe neutropenia"]
-                    parsed_data["summary"] = f"Critical: Severe neutropenia detected (ANC: {anc_value} per microliter). Immediate medical attention required."
-                elif anc_value < 1000:
-                    parsed_data["severity"] = "high"
-                    parsed_data["conditions"] = ["Moderate neutropenia"]
-                    parsed_data["summary"] = f"High severity: Moderate neutropenia detected (ANC: {anc_value} per microliter). Medical consultation recommended."
-                elif anc_value < 1500:
-                    parsed_data["severity"] = "moderate"
-                    parsed_data["conditions"] = ["Mild neutropenia"]
-                    parsed_data["summary"] = f"Moderate: Mild neutropenia detected (ANC: {anc_value} per microliter). Monitor and consult healthcare provider."
-                else:
-                    parsed_data["severity"] = "low"
-                    parsed_data["conditions"] = ["Normal neutrophil count"]
-                    parsed_data["summary"] = f"Normal ANC value: {anc_value} per microliter."
-            elif anc_result["status"] == "not_found":
-                parsed_data["summary"] = "Absolute Neutrophil Count not found in the CBC report image."
-                parsed_data["test_results"] = ["ANC extraction: Not found in image"]
-            elif anc_result["status"] == "unclear":
-                parsed_data["summary"] = "Image quality too poor to read the Absolute Neutrophil Count."
-                parsed_data["test_results"] = ["ANC extraction: Image unclear"]
-            else:
-                parsed_data["summary"] = f"ANC extraction status: {anc_result['status']}"
-                parsed_data["test_results"] = [f"ANC extraction: {anc_result['status']}"]
-            
-            # Include raw response for debugging
-            parsed_data["anc_extraction"] = anc_result
-            print(f"ANC extraction result: {anc_result}")
-            return parsed_data
-            
-        elif content_type == "application/pdf":
-            print(f"Extracting text from PDF: {file_name}")
-            raw_text = await extract_text_from_pdf(file_contents)
-            
-            print(f"Extracted text length: {len(raw_text)} characters")
-            
-            # Parse text with GenAI
-            print("Parsing with GenAI...")
-            parsed_data = await parse_with_genai(raw_text)
-            parsed_data["raw_text"] = raw_text[:500]  # Include first 500 chars for debugging
-            
-            return parsed_data
-        else:
-            raise ValueError(f"Unsupported content type: {content_type}")
-    
-    except Exception as e:
-        print(f"Error in process_medical_report: {str(e)}")
-        raise
+        result = response.json()
+        logger.info("OpenRouter response received: elapsed=%.1fs model=%s provider=%s",
+                    time.monotonic() - started, result.get("model", "unknown"),
+                    result.get("provider", "unknown"))
+        choice = result["choices"][0]
+        if choice.get("finish_reason") == "length":
+            raise ValueError("Incomplete response")
+        output_text = choice["message"]["content"].strip()
+        if output_text.startswith(chr(96) * 3):
+            output_text = output_text.split("\n", 1)[1].rsplit(chr(96) * 3, 1)[0].strip()
+        data = json.loads(output_text)
+        if not isinstance(data, dict):
+            raise ValueError("Unexpected response")
+        if data.get("is_cbc") is True and data.get("readable") is True:
+            markers = detected_markers(text)
+            data["analytes"] = markers
+            data["anc_per_microliter"] = validated_anc(text, data)
+        return data
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+        logger.error("OpenRouter response could not be parsed: %s", type(exc).__name__)
+        raise ReportServiceError("Document analysis was incomplete. Please try again.") from exc
 
+
+async def process_medical_report(file_contents: bytes, content_type: str, file_name: str) -> dict[str, Any]:
+    data = await _analyze_document(file_contents, content_type)
+    if data.get("readable") is not True:
+        logger.info("Report rejected: readability_not_confirmed")
+        raise ReportInputError("The document could not be read or identified. Please upload a clear CBC report.")
+    if data.get("is_cbc") is False:
+        logger.info("Report rejected: classified_non_cbc")
+        raise ReportInputError("The uploaded file is not a blood report. Please upload a CBC report.")
+
+    analytes = data.get("analytes")
+    if not isinstance(analytes, list) or len({str(x).strip().lower() for x in analytes if isinstance(x, str) and x.strip()}) < 2:
+        logger.info("Report rejected: insufficient_cbc_markers")
+        raise ReportInputError("The uploaded file could not be confirmed as a blood report. Please upload a CBC report.")
+
+    anc = data.get("anc_per_microliter")
+    if isinstance(anc, bool) or not isinstance(anc, (int, float)) or not math.isfinite(anc) or anc < 0:
+        logger.info("Report rejected: anc_not_verified")
+        raise ReportInputError("A readable absolute neutrophil count (ANC) with units was not found or could not be verified. Please upload a clear CBC report containing ANC.")
+
+    if anc < 500:
+        severity, condition = "critical", "Severe neutropenia"
+    elif anc < 1000:
+        severity, condition = "high", "Moderate neutropenia"
+    elif anc < 1500:
+        severity, condition = "moderate", "Mild neutropenia"
+    else:
+        severity, condition = "low", "Normal neutrophil count"
+    return {
+        "conditions": [condition],
+        "test_results": [f"Absolute Neutrophil Count (ANC): {anc} per microliter"],
+        "symptoms": [],
+        "severity": severity,
+        "anc_extraction": {"status": "success", "anc_value": anc},
+    }
