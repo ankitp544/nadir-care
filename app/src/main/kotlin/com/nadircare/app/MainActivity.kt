@@ -26,7 +26,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var apiService: ApiService
 
     private val filePickerLauncher = registerForActivityResult(
-        ActivityResultContracts.GetContent()
+        ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         uri?.let {
             selectedFileUri = it
@@ -62,7 +62,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openFilePicker() {
-        filePickerLauncher.launch("image/*")
+        filePickerLauncher.launch(arrayOf("image/jpeg", "image/png", "application/pdf"))
     }
 
     private fun uploadFile(uri: Uri) {
@@ -79,9 +79,15 @@ class MainActivity : AppCompatActivity() {
                 val mediaType = when {
                     file.name.endsWith(".jpg", ignoreCase = true) || file.name.endsWith(".jpeg", ignoreCase = true) -> "image/jpeg".toMediaTypeOrNull()
                     file.name.endsWith(".png", ignoreCase = true) -> "image/png".toMediaTypeOrNull()
-                    else -> "image/jpeg".toMediaTypeOrNull() // Default to JPEG for other image types
+                    file.name.endsWith(".pdf", ignoreCase = true) -> "application/pdf".toMediaTypeOrNull()
+                    else -> null
                 }
 
+                if (mediaType == null) {
+                    showError("Please upload a JPG, PNG, or PDF CBC report.")
+                    showLoading(false)
+                    return@launch
+                }
                 val requestFile = RequestBody.create(mediaType, file)
                 val multipartBody = MultipartBody.Part.createFormData("file", file.name, requestFile)
 
@@ -128,8 +134,8 @@ class MainActivity : AppCompatActivity() {
         val fileName = getFileName(uri)
         val file = File(cacheDir, fileName)
         
-        FileOutputStream(file).use { output ->
-            inputStream.copyTo(output)
+        inputStream.use { input ->
+            FileOutputStream(file).use { output -> input.copyTo(output) }
         }
         
         return file

@@ -25,11 +25,6 @@ pip install -r requirements.txt
 
 ### 2. Start Backend Server
 
-**Option A: Use the helper script**
-```bash
-./start_backend.sh
-```
-
 **Option B: Manual start**
 ```bash
 cd backend
