@@ -6,6 +6,7 @@ export type AnalysisResponse = {
   reasoning: string
   suggested_actions: string[]
   anc_value: number | null
+  anc_unit?: string | null
   severity: string
 }
 

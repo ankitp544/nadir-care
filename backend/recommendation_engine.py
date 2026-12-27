@@ -85,5 +85,6 @@ def get_recommendation(parsed_data: Dict[str, Any]) -> Dict[str, Any]:
         "reasoning": reasoning,
         "suggested_actions": suggested_actions,
         "anc_value": anc_value,
+        "anc_unit": "cells/µL" if anc_value is not None else None,
         "severity": parsed_data.get("severity", "low")
     }

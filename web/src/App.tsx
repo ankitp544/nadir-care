@@ -163,7 +163,7 @@ function Result({ result }: { result: AnalysisResponse }) {
         <dl className="meta">
           <div><dt>Severity</dt><dd>{result.severity || 'Not provided'}</dd></div>
           {result.anc_value != null && Number.isFinite(result.anc_value) && (
-            <div><dt>ANC</dt><dd>{formatAnc(result.anc_value)} <span>cells/µL</span></dd></div>
+            <div><dt>ANC</dt><dd>{formatAnc(result.anc_value)} <span>{result.anc_unit ?? 'cells/µL'}</span></dd></div>
           )}
           {confidence !== null && <div><dt>Rule confidence</dt><dd>{confidence}%</dd></div>}
         </dl>

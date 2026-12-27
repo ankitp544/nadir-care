@@ -146,18 +146,22 @@ async def process_medical_report(file_contents: bytes, content_type: str, file_n
         logger.info("Report rejected: anc_not_verified")
         raise ReportInputError("A readable absolute neutrophil count (ANC) with units was not found or could not be verified. Please upload a clear CBC report containing ANC.")
 
-    if anc < 500:
+    # Compare in thousands of cells/µL. Keep the reported output in cells/µL.
+    anc_thousands_per_microliter = anc / 1000
+    if anc_thousands_per_microliter < 0.5:
         severity, condition = "critical", "Severe neutropenia"
-    elif anc < 1000:
+    elif anc_thousands_per_microliter < 1:
         severity, condition = "high", "Moderate neutropenia"
-    elif anc < 1500:
+    elif anc_thousands_per_microliter < 1.5:
         severity, condition = "moderate", "Mild neutropenia"
     else:
         severity, condition = "low", "Normal neutrophil count"
-    return {
+    prepared = {
         "conditions": [condition],
-        "test_results": [f"Absolute Neutrophil Count (ANC): {anc} per microliter"],
+        "test_results": [f"Absolute Neutrophil Count (ANC): {anc} cells/µL"],
         "symptoms": [],
         "severity": severity,
-        "anc_extraction": {"status": "success", "anc_value": anc},
+        "anc_extraction": {"status": "success", "anc_value": anc, "anc_unit": "cells/µL"},
     }
+    logger.info("Prepared report data: %s", json.dumps(prepared, sort_keys=True))
+    return prepared
