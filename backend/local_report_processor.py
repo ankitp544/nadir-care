@@ -83,22 +83,20 @@ def _normalize_line(text: str) -> str:
     return " ".join(text.lower().replace("µ", "u").replace("μ", "u").split())
 
 
-def _anc_parts(line: str) -> tuple[float, str, float] | None:
-    # Accept only an absolute count with an explicit unit on the same line.
+def _anc_parts(line: str, label_override: str | None = None) -> tuple[float, str, float] | None:
+    """Return reported value, normalized unit spelling and cells per µL."""
     text = line.lower().replace("µ", "u").replace("μ", "u")
     text = text.translate(str.maketrans({"³": "^3", "⁶": "^6", "⁹": "^9", "²": "^2"}))
     label = (r"(?:\banc\b(?:\s*\(absolute\s+neutrophil\s+count\))?"
              r"|\babsolute\s+neutrophils?(?:\s+count)?\b"
              r"|\babs\.?\s+neutrophils?\b"
              r"|\bneutrophils?\s*[,(:]?\s*(?:absolute|abs\.?)(?:\s+count)?\s*\)?"
-             r"|\bneut(?:rophils?)?\s*#"
-             r"|\bneutrophils?\b)")
+             r"|\bneut(?:rophils?)?\s*#|\bneutrophils?\b)")
+    if label_override is not None:
+        label = label_override
     number = r"(?P<value>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
-    unit = (r"(?P<unit>(?:[x×]?\s*10\s*\^?\s*9\s*/\s*l)"
-            r"|(?:[x×]?\s*10\s*[\^*]?\s*3\s*/\s*(?:ul|mm\^?3))"
-            r"|(?:[x×]?\s*10\s*\^?\s*6\s*/\s*l)"
-            r"|(?:(?:thou(?:sand)?\.?|k)\s*/\s*(?:ul|mm\^?3))|(?:cells?\s*/\s*(?:ul|mm\^?3))"
-            r"|(?:/\s*(?:ul|mm\^?3)))")
+    unit = (r"(?P<unit>(?:(?:[x×]?\s*10\s*[\^*]?\s*[369])"
+            r"|(?:thou(?:s(?:and)?)?\.?|k|cells?))?\s*/\s*(?:ul|ml|mm\^?3|l))")
     patterns = (
         label + r"\s*(?:\(anc\))?\s*[:=|]?\s*" + number + r"\s*" + unit + r"(?![a-z0-9])",
         label + r"\s*\(\s*" + unit + r"\s*\)\s*[:=|]?\s*" + number + r"(?![\d.%])",
@@ -109,9 +107,18 @@ def _anc_parts(line: str) -> tuple[float, str, float] | None:
             continue
         value = float(match.group("value").replace(",", ""))
         reported_unit = re.sub(r"\s+", "", match.group("unit"))
-        scaled_unit = re.match(r"^(?:[x×]?10[\^*]?(?:9|3)/|(?:thou(?:sand)?\.?|k)/)", reported_unit)
-        factor = 1000 if scaled_unit else 1
-        normalized = value * factor
+        numerator, denominator = reported_unit.split("/")
+        if numerator in ("thou", "thou.", "thous", "thous.", "thousand", "thousand.", "k"):
+            count_scale = 1000
+        elif numerator in ("", "cell", "cells"):
+            count_scale = 1
+        else:
+            power = re.fullmatch(r"[x×]?10[\^*]?([369])", numerator)
+            if not power:
+                return None
+            count_scale = 10 ** int(power.group(1))
+        volume_scale = {"l": 0.000001, "ml": 0.001, "ul": 1, "mm3": 1, "mm^3": 1}[denominator]
+        normalized = value * count_scale * volume_scale
         if math.isfinite(normalized) and 0 <= normalized <= 1_000_000:
             return value, reported_unit, normalized
     return None
@@ -120,6 +127,36 @@ def _anc_parts(line: str) -> tuple[float, str, float] | None:
 def _anc_from_line(line: str) -> float | None:
     parts = _anc_parts(line)
     return parts[2] if parts else None
+
+
+def _corroborate_unscaled_anc(text: str, anc: float) -> float | None:
+    """Resolve a fractional, unscaled ANC only when WBC and neutrophil % agree."""
+    wbc_label = (r"(?:\btotal\s+leu[ck]ocyte\s+count|\bwhite\s+blood\s+cell(?:s|\s+count)?"
+                 r"|\b(?:wbc|tlc)\b)(?:\s*\((?:wbc|tlc)\))?")
+    wbc_values = set()
+    percentages = set()
+    percent_pattern = r"\bneutrophils?\b\s*[:=|]?\s*(\d+(?:\.\d+)?)\s*%"
+    for line in text.splitlines():
+        parts = _anc_parts(line, wbc_label)
+        if parts:
+            wbc_values.add(parts[2])
+        for match in re.finditer(percent_pattern, line, re.I):
+            percent = float(match.group(1))
+            if 0 <= percent <= 100:
+                percentages.add(percent)
+    if len(wbc_values) != 1 or len(percentages) != 1:
+        logger.info("ANC scale unresolved: missing or conflicting WBC/neutrophil percentage")
+        return None
+    expected = next(iter(wbc_values)) * next(iter(percentages)) / 100
+    if expected <= 0:
+        return None
+    if math.isclose(anc, expected, rel_tol=0.01, abs_tol=1):
+        return anc
+    if math.isclose(anc * 1000, expected, rel_tol=0.01, abs_tol=1):
+        logger.info("ANC scale corrected by 1000 using WBC and neutrophil percentage")
+        return anc * 1000
+    logger.info("ANC scale unresolved: count disagrees with WBC and neutrophil percentage")
+    return None
 
 
 def validated_anc(text: str, data: dict) -> float | None:
@@ -136,7 +173,7 @@ def validated_anc(text: str, data: dict) -> float | None:
                 candidates.add(parts[2])
     if len(candidates) != 1:
         label_present = bool(re.search(r"\b(?:anc|neutrophils?|neut\s*#)\b", text, re.I))
-        unit_present = bool(re.search(r"(?:thou(?:sand)?\.?|10\s*[\^*]?\s*[39]|k)\s*/", text, re.I))
+        unit_present = bool(re.search(r"(?:thou(?:s(?:and)?)?\.?|10\s*[\^*]?\s*[39]|k)\s*/", text, re.I))
         logger.info("ANC validation: OCR candidate count=%d label_present=%s unit_present=%s model_value_present=%s",
                     len(candidates), label_present, unit_present, data.get("anc_value") is not None)
         return None
@@ -154,6 +191,10 @@ def validated_anc(text: str, data: dict) -> float | None:
             or not math.isclose(parts[2], ocr_anc, rel_tol=1e-9)):
         logger.info("ANC validation: extracted value or unit did not match OCR")
         return None
+    # Some reports print an unscaled /µL label alongside a value in thousands.
+    # Require independent corroboration for small fractional counts.
+    if parts[1] in ("/ul", "cell/ul", "cells/ul", "/mm3", "/mm^3", "cell/mm3", "cells/mm3", "cell/mm^3", "cells/mm^3") and 0 < parts[2] < 100 and not parts[2].is_integer():
+        return _corroborate_unscaled_anc(text, parts[2])
     return parts[2]
 
 
