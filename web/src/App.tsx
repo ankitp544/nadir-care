@@ -133,6 +133,7 @@ const CARE: Record<Recommendation, { title: string; tone: string; subtitle: stri
   ADMISSION: { title: 'Hospital admission', tone: 'urgent', subtitle: 'Urgent care recommended', icon: 'hospital' },
   DOCTOR_VISIT: { title: 'See a doctor', tone: 'consult', subtitle: 'Professional review recommended', icon: 'calendar' },
   HOME_MEDICATION: { title: 'Home care', tone: 'home', subtitle: 'Home care recommended', icon: 'home' },
+  ROUTINE_FOLLOW_UP: { title: 'Routine follow-up', tone: 'home', subtitle: 'ANC does not indicate neutropenia by the common adult threshold', icon: 'calendar' },
 }
 
 function CareIcon({ name }: { name: 'hospital' | 'calendar' | 'home' | 'file' }) {
@@ -163,9 +164,9 @@ function Result({ result }: { result: AnalysisResponse }) {
         <dl className="meta">
           <div><dt>Severity</dt><dd>{result.severity || 'Not provided'}</dd></div>
           {result.anc_value != null && Number.isFinite(result.anc_value) && (
-            <div><dt>ANC</dt><dd>{formatAnc(result.anc_value)} <span>{result.anc_unit ?? 'cells/µL'}</span></dd></div>
+            <div><dt>{result.anc_source === 'vision_calculated' ? 'Vision-calculated ANC' : result.anc_source === 'vision_reported' ? 'Vision-read ANC' : result.anc_source === 'calculated' ? 'Calculated ANC' : 'ANC'}</dt><dd>{formatAnc(result.anc_value)} <span>{result.anc_unit ?? 'cells/µL'}</span></dd></div>
           )}
-          {confidence !== null && <div><dt>Rule confidence</dt><dd>{confidence}%</dd></div>}
+          {!result.review_required && confidence !== null && <div><dt>Rule confidence</dt><dd>{confidence}%</dd></div>}
         </dl>
         {result.reasoning && <section className="detail-section">
           <h3>Why this recommendation</h3>
@@ -179,7 +180,7 @@ function Result({ result }: { result: AnalysisResponse }) {
             </ul>
           </section>
         )}
-        <p className="result-note">This recommendation is based on report rules. Confirm care and medication decisions with a clinician.</p>
+        <p className="result-note">{result.review_required ? 'Vision extraction may misread numbers or units. Verify the values against the original report with a clinician. ANC alone cannot determine care or medication needs.' : 'This recommendation is based on report rules. Confirm care and medication decisions with a clinician.'}</p>
       </div>
     </section>
   )

@@ -5,6 +5,40 @@ class RecommendationType(str, Enum):
     ADMISSION = "ADMISSION"
     DOCTOR_VISIT = "DOCTOR_VISIT"
     HOME_MEDICATION = "HOME_MEDICATION"
+    ROUTINE_FOLLOW_UP = "ROUTINE_FOLLOW_UP"
+
+
+def _vision_anc_recommendation(anc: Dict[str, Any]) -> Dict[str, Any]:
+    """Provide provisional ANC guidance without inferring treatment or admission."""
+    value = anc["anc_value"]
+    if value < 500:
+        recommendation, severity = RecommendationType.DOCTOR_VISIT, "critical"
+        reasoning = "The calculated or extracted ANC is severely low. Seek urgent medical assessment."
+        actions = ["Contact a healthcare professional urgently.",
+                   "If you have a fever of 38°C (100.4°F) or feel seriously unwell, seek emergency care immediately."]
+    elif value < 1000:
+        recommendation, severity = RecommendationType.DOCTOR_VISIT, "high"
+        reasoning = "The ANC is moderately low. Prompt medical review is recommended."
+        actions = ["Contact your clinician promptly to review the result.",
+                   "Seek urgent care if you develop a fever or feel seriously unwell."]
+    elif value < 1500:
+        recommendation, severity = RecommendationType.DOCTOR_VISIT, "moderate"
+        reasoning = "The ANC is mildly low by a commonly used adult threshold."
+        actions = ["Arrange a clinician review of the report and any symptoms."]
+    elif value > 8000:
+        recommendation, severity = RecommendationType.DOCTOR_VISIT, "moderate"
+        reasoning = "The ANC may be above the adult reference range. Check the laboratory's range with your clinician."
+        actions = ["Arrange a clinician review of the report in the context of your symptoms."]
+    else:
+        recommendation, severity = RecommendationType.ROUTINE_FOLLOW_UP, "low"
+        reasoning = "The ANC is above the common adult neutropenia threshold. Routine follow-up is reasonable if you feel well."
+        actions = ["Discuss the full CBC and any symptoms at your routine healthcare visit."]
+    return {
+        "recommendation": recommendation.value, "confidence": 0,
+        "reasoning": reasoning, "suggested_actions": actions,
+        "anc_value": value, "anc_unit": anc["anc_unit"], "anc_source": anc["source"],
+        "severity": severity, "review_required": True,
+    }
 
 
 def get_recommendation(parsed_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -12,6 +46,8 @@ def get_recommendation(parsed_data: Dict[str, Any]) -> Dict[str, Any]:
     Rule-based recommendation engine.
     Analyzes parsed medical data and determines the appropriate recommendation.
     """
+    if parsed_data.get("review_required"):
+        return _vision_anc_recommendation(parsed_data["anc_extraction"])
     severity = parsed_data.get("severity", "low").lower()
     conditions = parsed_data.get("conditions", [])
     symptoms = parsed_data.get("symptoms", [])
@@ -86,5 +122,6 @@ def get_recommendation(parsed_data: Dict[str, Any]) -> Dict[str, Any]:
         "suggested_actions": suggested_actions,
         "anc_value": anc_value,
         "anc_unit": "cells/µL" if anc_value is not None else None,
+        "anc_source": (parsed_data.get("anc_extraction") or {}).get("source", "reported") if anc_value is not None else None,
         "severity": parsed_data.get("severity", "low")
     }

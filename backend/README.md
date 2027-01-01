@@ -36,14 +36,54 @@ OPENROUTER_MODEL=openrouter/free
 ```
 
 The backend extracts text locally using Tesseract for images and scanned PDFs.
-It reads embedded PDF text directly when available. Only extracted text is sent
-to OpenRouter for CBC classification. ANC is checked against the local text
-and converted to cells per microliter. Unclear or conflicting values are
-rejected.
+It reads embedded PDF text directly when available. OpenRouter receives only
+recognized CBC marker names and parsed ANC, WBC and neutrophil percentage
+fields where available. By default, the original OCR text and report image are not sent.
+ANC is checked against the local text and converted to cells per microliter.
+Unclear or conflicting values are rejected.
 
 Text input can reduce model input costs compared with image input. OCR can
-misread small text and units. Extracted text may still contain patient
-identifiers, so review the data handling requirements before using real reports.
+misread small text and units. The transmitted fields still contain health data,
+so review the data handling requirements before using real reports.
+
+### Optional vision OCR fallback
+
+To try vision transcription when local extraction lacks enough CBC markers or
+usable ANC inputs, set the following in `backend/.env` and restart the backend.
+Choose an OpenRouter model that accepts image input, for example
+`google/gemini-3-flash-preview` if available on your account.
+
+```dotenv
+OCR_VISION_FALLBACK=true
+OPENROUTER_VISION_MODEL=google/gemini-3-flash-preview
+```
+
+The fallback sends rendered report pages to OpenRouter and its selected
+provider. Images can contain patient names and other sensitive information even
+though the transcription prompt asks the model to omit identifiers. Enable this
+only after reviewing consent, provider retention and applicable health-data
+requirements. Use synthetic or appropriately de-identified reports for testing.
+The backend limits PDFs to 10 pages and resizes vision images to at most 2200
+pixels per side. Vision output passes through the same field parsing checks,
+which cannot independently establish that the model read the image correctly.
+Vision-derived ANC receives provisional guidance based on common adult ANC
+thresholds. The UI includes a verification notice. ANC alone cannot determine
+treatment or admission. Disable the fallback by removing the flag or setting it to
+`false`. A readable but incorrect Tesseract result may not trigger fallback.
+
+For multi-page PDFs, the backend searches embedded text for CBC markers and
+uses local Tesseract previews for scanned pages. For PDFs over 10 pages with
+no embedded matches, it also previews the remaining pages.
+Only matching pages are passed to report extraction and vision fallback.
+The search accepts up to 100 pages and has a 90-second OCR time budget.
+If no CBC page can be identified, upload the relevant pages separately.
+Vision page discovery across the full PDF is not enabled.
+
+For temporary investigation, set `OCR_VISION_DEBUG_TEXT=true` and restart the
+backend to log the vision model's raw transcription. This may include patient
+identifiers and health data. Use only with synthetic or de-identified reports,
+restrict access to logs, and disable the flag after debugging. The raw text is
+never logged by this option when the flag is off.
 
 ### 🌐 Cloud Deployment
 
