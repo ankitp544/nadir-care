@@ -1,4 +1,4 @@
-export type Recommendation = 'ADMISSION' | 'DOCTOR_VISIT' | 'HOME_MEDICATION'
+export type Recommendation = 'ADMISSION' | 'DOCTOR_VISIT' | 'HOME_MEDICATION' | 'ROUTINE_FOLLOW_UP'
 
 export type AnalysisResponse = {
   recommendation: Recommendation
@@ -7,6 +7,8 @@ export type AnalysisResponse = {
   suggested_actions: string[]
   anc_value: number | null
   anc_unit?: string | null
+  anc_source?: string | null
+  review_required?: boolean
   severity: string
 }
 
